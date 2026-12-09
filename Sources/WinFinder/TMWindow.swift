@@ -1465,7 +1465,7 @@ final class TaskManagerController: NSObject, NSWindowDelegate {
                 guard r == 0 else { return }
             }
             var failed = false
-            for p in pids.reversed() where kill(p, SIGTERM) != 0 { failed = true }
+            for p in pids.reversed() where !Self.canSignal(p) || kill(p, SIGTERM) != 0 { failed = true }
             if failed { _ = MessageBox.run(L("任务管理器"), L("无法完成操作。\n\n拒绝访问。"), icon: .error, parent: window) }
         default: return
         }
@@ -1476,19 +1476,30 @@ final class TaskManagerController: NSObject, NSWindowDelegate {
         let msg = L("如果某个打开的程序与此进程树关联，则它会关闭并且将丢失所有未保存的数据。如果结束某个系统进程，则可能导致系统不稳定。确实要继续吗?")
         let r = MessageBox.run(L("任务管理器"), Lf("是否要结束“%@”的进程树?\n\n%@", "\(name)", "\(msg)"), icon: .warning, buttons: [L("结束进程树"), L("取消")], defaultIndex: 1, parent: window)
         guard r == 0 else { return }
-        let procs = TMSampler.shared.procs
+        // kernel_task (0) and launchd (1) are the ancestors of everything: their "tree" is every process
+        // this user owns, which would amount to a forced logout.
+        guard Self.canSignal(pid), pid != 1 else {
+            _ = MessageBox.run(L("任务管理器"), L("无法完成操作。\n\n拒绝访问。"), icon: .error, parent: window)
+            return
+        }
+        // Children by parent, built once; `seen` stops a process listed as its own parent from looping forever.
+        let children = Dictionary(grouping: TMSampler.shared.procs.values, by: \.ppid)
         var tree: [Int32] = [pid]
+        var seen: Set<Int32> = [pid]
         var i = 0
         while i < tree.count {
-            let p = tree[i]
-            tree += procs.values.filter { $0.ppid == p }.map(\.pid)
+            for c in children[tree[i]] ?? [] where seen.insert(c.pid).inserted { tree.append(c.pid) }
             i += 1
         }
         var failed = false
-        for p in tree.reversed() where kill(p, SIGTERM) != 0 { failed = true }
+        for p in tree.reversed() where !Self.canSignal(p) || kill(p, SIGTERM) != 0 { failed = true }
         if failed { _ = MessageBox.run(L("任务管理器"), L("无法完成操作。\n\n拒绝访问。"), icon: .error, parent: window) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { TMSampler.shared.sample() }
     }
+
+    /// kill() treats 0 as "my process group" and -1 as "every process I may signal", so only real,
+    /// ordinary pids may reach it. launchd (1) is never a sensible target either.
+    static func canSignal(_ pid: Int32) -> Bool { pid > 1 }
 
     private func setPriority(_ pid: Int32, _ v: Int32, name: String) {
         if v < 0 {

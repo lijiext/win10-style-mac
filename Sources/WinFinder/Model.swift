@@ -54,19 +54,36 @@ enum Places {
         (desktop, L("桌面"), "desktop"),
     ]
 
-    static var iCloud: URL? {
+    /// Looked up on every folder of every listing, so it is found once at launch rather than with a stat per
+    /// call. Turning iCloud Drive on while the app runs shows up after a relaunch.
+    static let iCloud: URL? = {
         let u = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
         return fm.fileExists(atPath: u.path) ? u : nil
-    }
+    }()
+
+    // Known folders by standardized path: naming a folder is one hash lookup instead of a dozen URL compares.
+    private static let knownNames: [String: String] = {
+        var d: [String: String] = [trash.path: L("回收站"), applications.path: L("应用程序")]
+        if let ic = iCloud { d[ic.standardizedFileURL.path] = L("iCloud 云盘") }
+        for s in specials { d[s.url.standardizedFileURL.path] = s.name }
+        return d
+    }()
+    private static let knownIcons: [String: String] = {
+        var d: [String: String] = [home.path: "folderHome", applications.path: "folderApps",
+                                   home.appendingPathComponent("Applications").path: "folderApps", trash.path: "trash"]
+        if let ic = iCloud { d[ic.standardizedFileURL.path] = "icloud" }
+        for s in specials { d[s.url.standardizedFileURL.path] = s.icon }
+        return d
+    }()
+    private static let specialPaths: [String: (name: String, icon: String)] =
+        Dictionary(specials.map { ($0.url.standardizedFileURL.path, ($0.name, $0.icon)) }, uniquingKeysWith: { a, _ in a })
 
     static func same(_ a: URL, _ b: URL) -> Bool {
         a.standardizedFileURL.path == b.standardizedFileURL.path
     }
 
     static func special(for url: URL) -> (name: String, icon: String)? {
-        let p = url.standardizedFileURL.path
-        for s in specials where s.url.path == p { return (s.name, s.icon) }
-        return nil
+        specialPaths[url.standardizedFileURL.path]
     }
 
     static func volumes() -> [VolumeInfo] {
@@ -87,11 +104,17 @@ enum Places {
         }
     }
 
-    static func volume(containing url: URL) -> VolumeInfo? {
+    /// The volume a path is on, for the address bar. Only that volume is asked: volumes() queries every mount
+    /// for its capacity, so one network share that stopped answering would stall navigation everywhere.
+    static func volumeRoot(containing url: URL) -> (url: URL, name: String) {
+        func name(_ v: URL) -> String { (try? v.resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? v.lastPathComponent }
         let p = url.standardizedFileURL.path
-        return volumes().filter { v in
-            v.isRoot || p == v.url.path || p.hasPrefix(v.url.path + "/")
-        }.max { $0.url.path.count < $1.url.path.count }
+        if let v = try? url.resourceValues(forKeys: [.volumeURLKey]).volume {
+            let vp = v.standardizedFileURL.path
+            if vp != "/" && (p == vp || p.hasPrefix(vp + "/")) { return (v.standardizedFileURL, name(v)) }
+        }
+        let root = URL(fileURLWithPath: "/")   // also the system volume's firmlinked Data volume
+        return (root, name(root))
     }
 
     static func isVolumeRoot(_ url: URL) -> Bool {
@@ -99,23 +122,27 @@ enum Places {
         return (try? url.resourceValues(forKeys: [.isVolumeKey]).isVolume) ?? false
     }
 
-    static func displayName(_ url: URL) -> String {
-        if let s = special(for: url) { return s.name }
-        if let ic = iCloud, same(ic, url) { return L("iCloud 云盘") }
-        if same(url, trash) { return L("回收站") }
+    /// The name a folder is shown under. `onLocalVolume: false` (a network share) skips the stat that looks
+    /// for a ".localized" marker, which there would be a round trip to the server for each folder.
+    static func displayName(_ url: URL, onLocalVolume: Bool = true) -> String {
+        let p = url.standardizedFileURL.path
+        if let n = knownNames[p] { return n }
         if isVolumeRoot(url) {
             return (try? url.resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? url.lastPathComponent
         }
-        if same(url, applications) { return L("应用程序") }
-        return fm.displayName(atPath: url.path)
+        // fm.displayName is a LaunchServices lookup: ~0.3 ms a folder on an SSD, 2000 folders take 0.6 s. macOS
+        // only shows a folder under another name when its name ends in ".localized" or it holds a ".localized"
+        // marker (checked against 800+ folders in /, /System, /Library, ~ and ~/Library), so the lookup
+        // runs only for those.
+        let raw = url.lastPathComponent
+        if raw.hasSuffix(".localized") || (onLocalVolume && fm.fileExists(atPath: p + "/.localized")) {
+            return fm.displayName(atPath: p)
+        }
+        return raw
     }
 
     static func folderIcon(_ url: URL) -> String {
-        if let s = special(for: url) { return s.icon }
-        if let ic = iCloud, same(ic, url) { return "icloud" }
-        if same(url, home) { return "folderHome" }
-        if same(url, applications) || same(url, home.appendingPathComponent("Applications")) { return "folderApps" }
-        if same(url, trash) { return "trash" }
+        if let i = knownIcons[url.standardizedFileURL.path] { return i }
         if isVolumeRoot(url) {
             if url.path == "/" { return "driveSystem" }
             let v = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsInternalKey])
@@ -198,7 +225,7 @@ final class FileItem {
 
     static let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey, .isSymbolicLinkKey, .isApplicationKey, .isAliasFileKey, .isVolumeKey]
 
-    init(url: URL, showExt: Bool) {
+    init(url: URL, showExt: Bool, onLocalVolume: Bool = true) {
         let v = try? url.resourceValues(forKeys: Set(FileItem.keys))
         self.url = url
         fileName = url.lastPathComponent
@@ -220,7 +247,7 @@ final class FileItem {
         if isDir {
             typeName = Places.isVolumeRoot(url) ? L("本地磁盘") : L("文件夹§type")
             iconName = Places.folderIcon(url)
-            name = Places.displayName(url)
+            name = Places.displayName(url, onLocalVolume: onLocalVolume)
         } else {
             if isApp { typeName = L("应用程序§type") }
             else if isAlias { typeName = L("快捷方式") }
@@ -437,6 +464,13 @@ final class Settings {
     var expandToOpenFolder: Bool { get { bool("expandToOpenFolder", false) } set { set("expandToOpenFolder", newValue) } }
     var openInNewWindow: Bool { get { bool("openInNewWindow", false) } set { set("openInNewWindow", newValue) } }
     var singleClick: Bool { get { bool("singleClick", false) } set { set("singleClick", newValue) } }
+    var skipPermissionPrompt: Bool { get { bool("skipPermissionPrompt", false) } set { set("skipPermissionPrompt", newValue) } }
+    // Second confirmations (Folder Options › Operations). All on by default.
+    var confirmTrash: Bool { get { bool("confirmTrash", true) } set { set("confirmTrash", newValue) } }
+    var confirmReplace: Bool { get { bool("confirmReplace", true) } set { set("confirmReplace", newValue) } }
+    var confirmLargeMove: Bool { get { bool("confirmLargeMove", true) } set { set("confirmLargeMove", newValue) } }
+    /// The app "Open in Terminal" uses; nil means Terminal.
+    var terminalApp: String? { get { d.string(forKey: "terminalApp") } set { set("terminalApp", newValue) } }
     var showRecentFiles: Bool { get { bool("showRecentFiles", true) } set { set("showRecentFiles", newValue) } }
     var showFrequentFolders: Bool { get { bool("showFrequentFolders", true) } set { set("showFrequentFolders", newValue) } }
     var fullPathInTitle: Bool { get { bool("fullPathInTitle", false) } set { set("fullPathInTitle", newValue) } }
@@ -533,8 +567,9 @@ final class Settings {
 enum DirLoader {
     static func load(_ url: URL, showHidden: Bool, showExt: Bool) throws -> [FileItem] {
         let urls = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: FileItem.keys, options: showHidden ? [] : [.skipsHiddenFiles])
+        let local = (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) ?? true
         return urls.compactMap { u in
-            let it = FileItem(url: u, showExt: showExt)
+            let it = FileItem(url: u, showExt: showExt, onLocalVolume: local)
             if !showHidden && it.isHidden { return nil }
             return it
         }
@@ -542,10 +577,14 @@ enum DirLoader {
 
     static func subfolders(_ url: URL, showHidden: Bool) -> [URL] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isHiddenKey], options: showHidden ? [] : [.skipsHiddenFiles])) ?? []
-        return urls.filter { u in
+        let local = (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) ?? true
+        // Each name is worked out once, not inside the comparator: there it ran 2·n·log n times, and
+        // expanding a folder with 2000 subfolders in the navigation pane took 40 s.
+        return urls.compactMap { u -> (url: URL, name: String)? in
             let v = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            return (v?.isDirectory ?? false) && !(v?.isPackage ?? false)
-        }.sorted { Places.displayName($0).localizedStandardCompare(Places.displayName($1)) == .orderedAscending }
+            guard (v?.isDirectory ?? false) && !(v?.isPackage ?? false) else { return nil }
+            return (u, Places.displayName(u, onLocalVolume: local))
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map(\.url)
     }
 }
 
