@@ -19,6 +19,8 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
     private(set) var location: Location = .quickAccess
     private var backStack: [Location] = []
     private var fwdStack: [Location] = []
+    /// Scroll position and selection of each place this window left, to come back to it the same way.
+    private var viewMemory: [String: FileListView.Memory] = [:]
     var viewState = ViewState()
     private var allItems: [FileItem] = []
     private var collapsedGroups = Set<String>()
@@ -146,13 +148,38 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
             if backStack.count > 50 { backStack.removeFirst() }
             fwdStack.removeAll()
         }
+        let from = location
+        rememberView()
         location = loc
         if case .folder(let u) = loc { s.recordVisit(u) }
         viewState = s.viewState(for: loc)
         collapsedGroups = []
         load()
+        restoreView(arrivingFrom: from)
         updateChrome()
         afterCommand()
+    }
+
+    private func rememberView() {
+        guard !location.isSearch, !list.items.isEmpty else { return }
+        if viewMemory.count > 300, let k = viewMemory.keys.first { viewMemory[k] = nil }
+        viewMemory[location.key] = list.captureMemory()
+    }
+
+    /// Back, Forward, Up, a breadcrumb or the navigation pane: a place this window already showed comes
+    /// back scrolled and selected as it was left. Reaching a parent for the first time (Up from a folder
+    /// opened by path) selects and centers the folder you came out of.
+    private func restoreView(arrivingFrom from: Location) {
+        guard !location.isSearch else { return }
+        listC.layoutSubtreeIfNeeded()   // the list's size depends on the view mode just applied
+        if let m = viewMemory[location.key] {
+            list.restore(m)
+            return
+        }
+        guard let here = location.url?.standardizedFileURL.path, let came = from.url?.standardizedFileURL.path else { return }
+        let prefix = here == "/" ? "/" : here + "/"
+        guard came.hasPrefix(prefix), let child = came.dropFirst(prefix.count).split(separator: "/").first else { return }
+        list.reveal(URL(fileURLWithPath: prefix + child))
     }
 
     func goBack() {
@@ -169,9 +196,7 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
 
     func goUp() {
         guard let p = location.parent else { return }
-        let from = location.url
-        navigate(to: p)
-        if let f = from { list.select(urls: [f]) }
+        navigate(to: p)   // restoreView selects the folder we came out of
     }
 
     func navigate(text: String) {
@@ -240,12 +265,10 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
             for sp in Places.specials where p == sp.url.path || p.hasPrefix(sp.url.path + "/") {
                 return chain(from: sp.url, baseCrumbs: [Crumb(title: L("此电脑"), location: .thisPC), Crumb(title: sp.name, location: .folder(sp.url))])
             }
-            if let v = Places.volume(containing: u) {
-                let base = [Crumb(title: L("此电脑"), location: .thisPC), Crumb(title: v.name, location: .folder(v.url))]
-                if p == v.url.path { return base }
-                return chain(from: v.url.path == "/" ? URL(fileURLWithPath: "/") : v.url, baseCrumbs: base)
-            }
-            return [Crumb(title: Places.displayName(u), location: loc)]
+            let v = Places.volumeRoot(containing: u)
+            let base = [Crumb(title: L("此电脑"), location: .thisPC), Crumb(title: v.name, location: .folder(v.url))]
+            if p == v.url.path { return base }
+            return chain(from: v.url, baseCrumbs: base)
         }
     }
 
@@ -772,6 +795,20 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
     }
 
     func transfer(_ urls: [URL], to dest: URL, kind: TransferKind) {
+        // Dropping on the Recycle Bin is a delete: same confirmation, and a real trash (with Put Back
+        // information) rather than a plain move into ~/.Trash.
+        if Places.same(dest, Places.trash) && kind == .move {
+            let items = urls.map { FileItem(url: $0, showExt: s.showExtensions) }
+            if s.confirmTrash {
+                guard ConfirmDeleteDialog(items: items, permanent: false, parent: window).runModal() == 1 else { return }
+            }
+            let r = FileOps.shared.trash(urls)
+            if !r.errors.isEmpty {
+                _ = MessageBox.run(L("删除文件"), L("无法删除部分项目:\n\n") + r.errors.joined(separator: "\n"), icon: .error, parent: window)
+            }
+            refresh()
+            return
+        }
         FileOps.shared.transfer(urls, to: dest, kind: kind, parent: window) { [weak self] created in
             guard let self else { return }
             if let cur = self.location.url, Places.same(cur, dest) { self.refresh(select: created) } else { self.refresh() }
@@ -837,6 +874,9 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
                 self?.refresh()
             }
         } else {
+            if s.confirmTrash {
+                guard ConfirmDeleteDialog(items: items, permanent: false, parent: window).runModal() == 1 else { return }
+            }
             let r = FileOps.shared.trash(urls)
             if !r.errors.isEmpty {
                 _ = MessageBox.run(L("删除文件"), L("无法删除部分项目:\n\n") + r.errors.joined(separator: "\n"), icon: .error, parent: window)
@@ -861,7 +901,7 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
             final = name + "." + item.ext
         }
         guard final != item.fileName else { return }
-        if final.contains("/") || final.contains(":") {
+        if final.contains("/") || final.contains(":") || final == "." || final == ".." {
             _ = MessageBox.run(L("重命名"), L("文件名不能包含下列任何字符:\n/ :"), icon: .error, parent: window)
             return
         }
@@ -994,17 +1034,8 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
     }
 
     private func chooseOtherApp() {
-        let urls = sel.map { $0.url }
-        let p = NSOpenPanel()
-        p.directoryURL = Places.applications
-        p.allowedContentTypes = [.application]
-        p.prompt = L("打开")
-        p.message = L("你要如何打开这个文件?")
-        p.beginSheetModal(for: window) { r in
-            if r == .OK, let a = p.url {
-                NSWorkspace.shared.open(urls, withApplicationAt: a, configuration: NSWorkspace.OpenConfiguration())
-            }
-        }
+        guard let first = sel.first, !first.isDir else { return }
+        OpenWithDialog(files: sel.map { $0.url }, mode: .open, parent: window).show()
     }
 
     func cmdEdit() {
@@ -1072,22 +1103,35 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
     }
 
     func cmdPrint() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/lp")
-        p.arguments = sel.map { $0.url.path }
-        let pipe = Pipe()
-        p.standardError = pipe
-        do {
-            try p.run()
-            p.waitUntilExit()
-            if p.terminationStatus == 0 {
-                _ = MessageBox.run(L("打印"), Lf("已将 %@ 个项目发送到默认打印机。", "\(sel.count)"), icon: .info, parent: window)
-            } else {
-                let msg = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                _ = MessageBox.run(L("打印"), Lf("无法打印: %@", "\(msg)"), icon: .error, parent: window)
+        // Folders can't be printed; lp would only fail on them.
+        let paths = sel.filter { !$0.isDir }.map { $0.url.path }
+        guard !paths.isEmpty else { return }
+        // lp waits for the print spooler, so it runs off the main thread. Paths are absolute, and "--" also
+        // stops lp from reading anything after it as an option.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/lp")
+            p.arguments = ["--"] + paths
+            let pipe = Pipe()
+            p.standardError = pipe
+            p.standardOutput = FileHandle.nullDevice
+            var result: (ok: Bool, msg: String)
+            do {
+                try p.run()
+                let err = pipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                result = (p.terminationStatus == 0, String(data: err, encoding: .utf8) ?? "")
+            } catch {
+                result = (false, error.localizedDescription)
             }
-        } catch {
-            _ = MessageBox.run(L("打印"), error.localizedDescription, icon: .error, parent: window)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if result.ok {
+                    _ = MessageBox.run(L("打印"), Lf("已将 %@ 个项目发送到默认打印机。", "\(paths.count)"), icon: .info, parent: self.window)
+                } else {
+                    _ = MessageBox.run(L("打印"), Lf("无法打印: %@", "\(result.msg)"), icon: .error, parent: self.window)
+                }
+            }
         }
     }
 
@@ -1130,7 +1174,7 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
 
     func openTerminal(at url: URL?) {
         guard let u = url ?? location.url else { return }
-        NSWorkspace.shared.open([u], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"), configuration: NSWorkspace.OpenConfiguration())
+        TerminalApps.open(folder: u, parent: window)
     }
 
     static func openApp(_ path: String) {
@@ -1270,7 +1314,7 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
 
     func showHelp() {
         let text = Lang.isEnglish ? """
-        Win10 Style File Manager — manage files on your Mac with the Windows 10 File Explorer interface
+        WinFinder — manage files on your Mac with the Windows 10 File Explorer interface
 
         Common shortcuts (⌘ and Ctrl both work):
         ⌘C / ⌘X / ⌘V   Copy / Cut / Paste
@@ -1283,7 +1327,7 @@ final class ExplorerWindowController: NSObject, NSWindowDelegate {
         ⌥Enter / ⌘I   Properties     Space   Quick Look
         ⌘⇧1–8   Change view
         """ : """
-        Win10 风格文件管理器 —— 在 Mac 上用 Windows 10 资源管理器的界面管理文件
+        WinFinder —— 在 Mac 上用 Windows 10 资源管理器的界面管理文件
 
         常用快捷键（⌘ 与 Ctrl 均可）:
         ⌘C / ⌘X / ⌘V   复制 / 剪切 / 粘贴

@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Win10FileManager",
+    name: "WinFinder",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "Win10FileManager",
-            path: "Sources/Win10FileManager",
+            name: "WinFinder",
+            path: "Sources/WinFinder",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("Quartz"),

@@ -243,13 +243,23 @@ final class InputBox: W10Dialog {
 // MARK: - Permanent delete confirmation
 
 final class ConfirmDeleteDialog: W10Dialog {
-    init(items: [FileItem], parent: NSWindow?) {
+    private let permanent: Bool
+
+    /// `permanent: false` asks before moving to the Recycle Bin. For a permanent delete "No" is the default
+    /// button, so a stray Return never deletes anything.
+    init(items: [FileItem], permanent: Bool = true, parent: NSWindow?) {
+        self.permanent = permanent
         let single = items.count == 1
         super.init(title: single ? (items[0].isDir ? L("删除文件夹") : L("删除文件")) : L("删除多个项目"), size: NSSize(width: 440, height: single ? 190 : 120), parent: parent, bodyColor: W10.bg)
         let iconView = MsgIconView(icon: .warning)
         iconView.frame = NSRect(x: 20, y: 20, width: 32, height: 32)
         body.addSubview(iconView)
-        let q = single ? (items[0].isDir ? L("你确定要永久删除此文件夹吗?") : L("你确定要永久删除此文件吗?")) : Lf("你确定要永久删除这 %@ 项吗?", "\(items.count)")
+        let q: String
+        if permanent {
+            q = single ? (items[0].isDir ? L("你确定要永久删除此文件夹吗?") : L("你确定要永久删除此文件吗?")) : Lf("你确定要永久删除这 %@ 项吗?", "\(items.count)")
+        } else {
+            q = single ? (items[0].isDir ? L("确实要把此文件夹放入回收站吗?") : L("确实要把此文件放入回收站吗?")) : Lf("确实要将这 %@ 项移动到回收站吗?", "\(items.count)")
+        }
         body.addSubview(Label(q, frame: NSRect(x: 66, y: 26, width: 360, height: 20)))
         if single {
             let it = items[0]
@@ -263,9 +273,11 @@ final class ConfirmDeleteDialog: W10Dialog {
                 body.addSubview(Label(t, frame: NSRect(x: 124, y: 56 + CGFloat(i) * 18, width: 300, height: 18)))
             }
         }
-        addButtons([PushButton(L("是(Y)"), isDefault: true) { [weak self] in self?.finish(1) },
-                    PushButton(L("否(N)")) { [weak self] in self?.finish(0) }])
+        addButtons([PushButton(L("是(Y)"), isDefault: !permanent) { [weak self] in self?.finish(1) },
+                    PushButton(L("否(N)"), isDefault: permanent) { [weak self] in self?.finish(0) }])
     }
+
+    override func defaultAction() { finish(permanent ? 0 : 1) }
 }
 
 final class ImageBox: FlippedView {
@@ -318,7 +330,7 @@ final class ProgressDialog: W10Dialog {
 
     func update() {
         let verb = job.kind == .copy ? L("复制§ing") : L("移动§ing")
-        let frac = job.totalBytes > 0 ? Double(job.doneBytes) / Double(job.totalBytes) : (job.totalItems > 0 ? Double(job.doneItems) / Double(job.totalItems) : 0)
+        let frac = min(1, job.totalBytes > 0 ? Double(job.doneBytes) / Double(job.totalBytes) : (job.totalItems > 0 ? Double(job.doneItems) / Double(job.totalItems) : 0))
         let pct = Int(frac * 100)
         titleBar.title = job.scanning ? L("正在计算...") : Lf("已完成 %@%", "\(pct)")
         header.text = Lf("正在将 %@ 个项目从 %@ %@到 %@", "\(job.totalItems)", "\(job.srcName)", "\(verb)", "\(job.dstName)")
@@ -516,9 +528,20 @@ final class PropertiesDialog: W10Dialog {
             let ext = first.ext.isEmpty ? "" : " (.\(first.ext))"
             row(&y, L("文件类型:"), first.isDir ? L("文件夹§type") : first.typeName + ext)
             if !first.isDir && !first.isApp {
-                if let app = NSWorkspace.shared.urlForApplication(toOpen: first.url) {
-                    row(&y, L("打开方式:"), FileManager.default.displayName(atPath: app.path))
+                let appName = { (u: URL) in
+                    NSWorkspace.shared.urlForApplication(toOpen: u).map { FileManager.default.displayName(atPath: $0.path) } ?? L("未指定")
                 }
+                let appL = Label("")
+                row(&y, L("打开方式:"), appName(first.url), valueLabel: appL)
+                appL.frame.size.width = 160
+                let change = PushButton(L("更改(C)...")) { [weak self] in
+                    guard let self else { return }
+                    let d = OpenWithDialog(files: [first.url], mode: .changeDefault, parent: self.window)
+                    d.onChanged = { appL.text = appName(first.url) }
+                    d.show()
+                }
+                change.frame.origin = NSPoint(x: 350 - change.frame.width, y: y - 25)
+                page.addSubview(change)
             }
             sep(&y)
             row(&y, L("位置:"), first.parentPath)
@@ -726,9 +749,13 @@ final class FolderOptionsDialog: W10Dialog {
     private var noThumbs: Bool
     private var checkboxes: Bool
     private var mode: AppMode
+    private var terminal: URL
+    private var confirmTrash: Bool
+    private var confirmReplace: Bool
+    private var confirmMove: Bool
     private let page = FlippedView()
 
-    init(parent: NSWindow?) {
+    init(parent: NSWindow?, tab: Int = 0) {
         startPC = s.startAtThisPC
         newWindow = s.openInNewWindow
         single = s.singleClick
@@ -741,9 +768,13 @@ final class FolderOptionsDialog: W10Dialog {
         noThumbs = !s.showThumbnails
         checkboxes = s.showCheckboxes
         mode = s.appMode
+        terminal = TerminalApps.current
+        confirmTrash = s.confirmTrash
+        confirmReplace = s.confirmReplace
+        confirmMove = s.confirmLargeMove
         super.init(title: L("文件夹选项"), size: NSSize(width: 400, height: 470), parent: parent)
         titleBar.icon = Icons.img("cmdFolderOptions", 16)
-        let tabs = TabStrip(tabs: [L("常规"), L("查看"), L("搜索"), L("颜色")])
+        let tabs = TabStrip(tabs: [L("常规"), L("查看"), L("搜索"), L("颜色"), L("操作")])
         tabs.frame = NSRect(x: 8, y: 8, width: 384, height: 22)
         body.addSubview(tabs)
         page.frame = NSRect(x: 8, y: 29, width: 384, height: 390)
@@ -753,7 +784,7 @@ final class FolderOptionsDialog: W10Dialog {
         fb.frame = page.frame
         body.addSubview(fb)
         tabs.onSelect = { [weak self] i in self?.showTab(i) }
-        showTab(0)
+        tabs.selected = tab   // also shows that tab through onSelect
         addButtons([PushButton(L("确定"), isDefault: true) { [weak self] in self?.apply(); self?.finish(1) },
                     PushButton(L("取消")) { [weak self] in self?.finish(0) },
                     PushButton(L("应用(A)")) { [weak self] in self?.apply() }], stripHeight: 44, strip: false)
@@ -829,12 +860,44 @@ final class FolderOptionsDialog: W10Dialog {
             let l = Label(L("“暗”模式与 Windows 10 的深色文件资源管理器一致。"), frame: NSRect(x: 24, y: 124, width: 340, height: 18))
             l.color = W10.textGray
             page.addSubview(l)
+        case 4:
+            groupLabel(L("“在终端中打开”使用的应用"), 14)
+            let terms = TerminalApps.installed(including: terminal)
+            let sel = terms.firstIndex { $0.url.standardizedFileURL == terminal.standardizedFileURL } ?? 0
+            let combo = ComboBox(options: terms.map(\.name), selected: sel) { [weak self] i in self?.terminal = terms[i].url }
+            combo.frame = NSRect(x: 24, y: 40, width: 240, height: 22)
+            page.addSubview(combo)
+            let browse = PushButton(L("浏览(B)...")) { [weak self] in self?.chooseTerminal() }
+            browse.frame.origin = NSPoint(x: 272, y: 39)
+            page.addSubview(browse)
+            let hint = Label(L("列表只显示已安装的终端。其他终端可通过“浏览”选择。"), frame: NSRect(x: 24, y: 68, width: 340, height: 18))
+            hint.color = W10.textGray
+            page.addSubview(hint)
+
+            groupLabel(L("确认"), 104)
+            check(L("删除到回收站前确认"), 24, 128, get: { [weak self] in self?.confirmTrash ?? true }, set: { [weak self] v in self?.confirmTrash = v })
+            check(L("替换文件前再次确认"), 24, 152, get: { [weak self] in self?.confirmReplace ?? true }, set: { [weak self] v in self?.confirmReplace = v })
+            check(L("移动大量项目前确认"), 24, 176, get: { [weak self] in self?.confirmMove ?? true }, set: { [weak self] v in self?.confirmMove = v })
+            let note = Label(L("“大量”指一次移动 20 个以上的项目，或移动到其他磁盘时超过 100 个文件或 1 GB。永久删除始终需要确认。被替换的旧文件会移到回收站。"), frame: NSRect(x: 24, y: 206, width: 340, height: 54))
+            note.wraps = true
+            note.color = W10.textGray
+            page.addSubview(note)
         default:
             groupLabel(L("搜索方式"), 14)
             let l = Label(L("在当前文件夹及其所有子文件夹中按文件名搜索。"), frame: NSRect(x: 24, y: 40, width: 340, height: 18))
             l.color = W10.textGray
             page.addSubview(l)
         }
+    }
+
+    private func chooseTerminal() {
+        let p = NSOpenPanel()
+        p.directoryURL = Places.applications
+        p.allowedContentTypes = [.application]
+        p.prompt = L("选择")
+        guard p.runModal() == .OK, let a = p.url else { return }
+        terminal = a
+        showTab(4)
     }
 
     private func setDefault(_ on: Bool) {
@@ -862,6 +925,10 @@ final class FolderOptionsDialog: W10Dialog {
         s.expandToOpenFolder = expand
         s.showThumbnails = !noThumbs
         s.showCheckboxes = checkboxes
+        s.terminalApp = terminal.standardizedFileURL == TerminalApps.systemTerminal.standardizedFileURL ? nil : terminal.path
+        s.confirmTrash = confirmTrash
+        s.confirmReplace = confirmReplace
+        s.confirmLargeMove = confirmMove
         if s.appMode != mode { AppTheme.apply(mode) }
     }
 }

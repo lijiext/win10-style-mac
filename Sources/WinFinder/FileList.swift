@@ -194,6 +194,67 @@ final class FileListView: FlippedView, NSDraggingSource, NSTextFieldDelegate {
         scrollToVisible(frames[i].insetBy(dx: 0, dy: -2))
     }
 
+    // MARK: coming back to a folder
+
+    /// How a folder was left: the item at the top-left of the view and how far it was scrolled past, plus
+    /// the selection. Anchoring on an item rather than a pixel offset keeps the place right when the window
+    /// was resized, the view mode changed or files were added in the meantime.
+    struct Memory {
+        var topItem: URL?
+        var offset: NSPoint
+        var origin: NSPoint
+        var selected: [URL]
+        var focus: URL?
+    }
+
+    func captureMemory() -> Memory {
+        let o = enclosingScrollView?.contentView.bounds.origin ?? .zero
+        let top = frames.indices.first { frames[$0].maxY > o.y && frames[$0].maxX > o.x }
+        return Memory(topItem: top.map { items[$0].url },
+                      offset: top.map { NSPoint(x: o.x - frames[$0].minX, y: o.y - frames[$0].minY) } ?? .zero,
+                      origin: o,
+                      selected: selectedItems.map { $0.url },
+                      focus: focusIndex.flatMap { $0 < items.count ? items[$0].url : nil })
+    }
+
+    func restore(_ m: Memory) {
+        let paths = Set(m.selected.map { $0.standardizedFileURL.path })
+        selected = Set(items.indices.filter { paths.contains(items[$0].url.standardizedFileURL.path) })
+        let fp = m.focus?.standardizedFileURL.path
+        focusIndex = fp.flatMap { p in items.firstIndex { $0.url.standardizedFileURL.path == p } } ?? selected.min()
+        anchor = focusIndex
+        var o = m.origin
+        if let t = m.topItem?.standardizedFileURL.path, let i = items.firstIndex(where: { $0.url.standardizedFileURL.path == t }) {
+            o = NSPoint(x: frames[i].minX + m.offset.x, y: frames[i].minY + m.offset.y)
+        }
+        scrollClamped(to: o)
+        needsDisplay = true
+        ctrl?.selectionChanged()
+    }
+
+    /// Selects `url` and scrolls it to the middle of the view, the way Explorer shows the folder you came
+    /// out of after going up.
+    func reveal(_ url: URL) {
+        let p = url.standardizedFileURL.path
+        guard let i = items.firstIndex(where: { $0.url.standardizedFileURL.path == p }) else { return }
+        selected = [i]
+        focusIndex = i
+        anchor = i
+        let vis = visibleSize
+        scrollClamped(to: NSPoint(x: frames[i].midX - vis.width / 2, y: frames[i].midY - vis.height / 2))
+        needsDisplay = true
+        ctrl?.selectionChanged()
+    }
+
+    private func scrollClamped(to p: NSPoint) {
+        guard let sv = enclosingScrollView else { return }
+        let cv = sv.contentView
+        let x = max(0, min(frame.width - cv.bounds.width, p.x))
+        let y = max(0, min(frame.height - cv.bounds.height, p.y))
+        cv.scroll(to: NSPoint(x: x, y: y))
+        sv.reflectScrolledClipView(cv)
+    }
+
     // MARK: drawing
 
     private func colX(_ key: SortKey) -> (CGFloat, CGFloat)? {

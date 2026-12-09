@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingOpen = []
         }
         NSApp.activate(ignoringOtherApps: true)
+        Permissions.askAtLaunchIfNeeded(parent: current?.window)
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -122,8 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: menu
 
     @objc func newWindowAction(_ sender: Any?) { newWindow(at: current?.location) }
+    @objc func permissionsAction(_ sender: Any?) { PermissionsDialog(parent: current?.window).show() }
     @objc func aboutAction(_ sender: Any?) {
-        _ = MessageBox.run(L("关于 Win10 风格文件管理器"), L("Win10 风格文件管理器 1.3\n\n一个 Windows 10 风格的 macOS 文件管理器。\n界面图标为原创绘制，与 Microsoft 无关。"), icon: .info, parent: current?.window)
+        _ = MessageBox.run(L("关于 WinFinder"), L("WinFinder 1.4\n\n一个 Windows 10 风格的 macOS 文件管理器。\n界面图标为原创绘制，与 Microsoft 无关。"), icon: .info, parent: current?.window)
     }
     @objc func folderOptionsAction(_ sender: Any?) {
         FolderOptionsDialog(parent: current?.window).show()
@@ -148,16 +150,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let up = String(Character(UnicodeScalar(NSUpArrowFunctionKey)!))
         let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
         let bs = String(Character(UnicodeScalar(8)))
-        sub(L("Win10 风格文件管理器"), [
-            item(L("关于 Win10 风格文件管理器"), #selector(aboutAction(_:)), target: self),
+        sub(L("WinFinder"), [
+            item(L("关于 WinFinder"), #selector(aboutAction(_:)), target: self),
+            item(L("权限..."), #selector(permissionsAction(_:)), target: self),
             .separator(),
             item(L("文件夹选项..."), #selector(folderOptionsAction(_:)), ",", target: self),
             .separator(),
-            item(L("隐藏 Win10 风格文件管理器"), #selector(NSApplication.hide(_:)), "h"),
+            item(L("隐藏 WinFinder"), #selector(NSApplication.hide(_:)), "h"),
             item(L("隐藏其他"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item(L("显示全部"), #selector(NSApplication.unhideAllApplications(_:))),
             .separator(),
-            item(L("退出 Win10 风格文件管理器"), #selector(NSApplication.terminate(_:)), "q"),
+            item(L("退出 WinFinder"), #selector(NSApplication.terminate(_:)), "q"),
         ])
         sub(L("文件"), [
             item(L("新建窗口"), #selector(newWindowAction(_:)), "n", target: self),
@@ -354,7 +357,10 @@ enum Snapshot {
                 switch dlg {
                 case "props": d = PropertiesDialog(items: c.list.selectedItems.isEmpty ? [FileItem(url: Places.documents, showExt: true)] : c.list.selectedItems, parent: c.window, controller: c)
                 case "drive": d = PropertiesDialog(items: [FileItem(volume: Places.volumes()[0])], parent: c.window, controller: c)
-                case "options": d = FolderOptionsDialog(parent: c.window)
+                case "options": d = FolderOptionsDialog(parent: c.window, tab: Int(arg(args, "--opttab") ?? "") ?? 0)
+                case "trash": d = ConfirmDeleteDialog(items: c.list.selectedItems.isEmpty ? [FileItem(url: Places.documents, showExt: true)] : c.list.selectedItems, permanent: false, parent: c.window)
+                case "openwith":
+                    if let f = c.list.selectedItems.first { d = OpenWithDialog(files: [f.url], mode: .open, parent: c.window) }
                 case "msg": d = MessageBox(title: L("重命名"), message: L("如果改变文件扩展名，可能会导致文件不可用。\n\n确实要更改吗?"), icon: .warning, buttons: [L("是(Y)"), L("否(N)")], defaultIndex: 1, parent: c.window)
                 case "conflict": d = ConflictDialog(name: L("报告.docx"), srcName: L("下载"), dstName: L("文档"), remaining: 3, kind: .copy, parent: c.window)
                 case "delete": d = ConfirmDeleteDialog(items: c.list.selectedItems.isEmpty ? [FileItem(url: Places.documents, showExt: true)] : c.list.selectedItems, parent: c.window)
@@ -442,12 +448,12 @@ extension AppDelegate {
             return it
         }
         var tm: TaskManagerController? { TaskManagerController.shared }
-        let name = L("Win10 风格任务管理器")
+        let name = L("WinFinder 任务管理器")
         let hideOthers = NSMenuItem(title: L("隐藏其他"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
         sub(name, [
             ClosureMenuItem(Lf("关于 %@", "\(name)")) {
-                _ = MessageBox.run(Lf("关于 %@", "\(name)"), Lf("%@ 1.3\n\n在 Mac 上使用 Windows 10“任务管理器”界面查看进程和系统性能。\n界面图标为原创绘制，与 Microsoft 无关。", "\(name)"), icon: .info, parent: tm?.window)
+                _ = MessageBox.run(Lf("关于 %@", "\(name)"), Lf("%@ 1.4\n\n在 Mac 上使用 Windows 10“任务管理器”界面查看进程和系统性能。\n界面图标为原创绘制，与 Microsoft 无关。", "\(name)"), icon: .info, parent: tm?.window)
             },
             .separator(),
             NSMenuItem(title: Lf("隐藏 %@", "\(name)"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"),
@@ -574,10 +580,10 @@ extension Snapshot {
 }
 
 /// Where the two apps live. The task manager ships inside the file manager:
-/// Win10 风格文件管理器.app/Contents/Helpers/Win10 风格任务管理器.app
+/// WinFinder.app/Contents/Helpers/WinFinder 任务管理器.app
 enum AppLinks {
-    static let fileManagerName = "Win10 风格文件管理器.app"
-    static let taskManagerName = "Win10 风格任务管理器.app"
+    static let fileManagerName = "WinFinder.app"
+    static let taskManagerName = "WinFinder 任务管理器.app"
 
     private static func exists(_ u: URL) -> Bool { FileManager.default.fileExists(atPath: u.path) }
 

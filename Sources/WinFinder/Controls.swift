@@ -1,6 +1,18 @@
 import AppKit
 
 class FlippedView: NSView {
+    // Since the macOS 14 SDK a view no longer clips its drawing to its bounds and may get a dirtyRect larger
+    // than itself. Every view here fills its dirtyRect with its background, so without clipping a view
+    // painted over the siblings drawn before it: the ribbon body erased the title bar and the tab strip.
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+    }
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        clipsToBounds = true
+    }
+
     override var isFlipped: Bool { true }
     var bg: NSColor? { didSet { needsDisplay = true } }
     override func draw(_ dirtyRect: NSRect) {

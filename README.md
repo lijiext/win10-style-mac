@@ -1,4 +1,4 @@
-# Win10 Style for Mac · Win10 风格文件管理器
+# WinFinder · Win10 Style for Mac
 
 **English** | [简体中文](#简体中文)
 
@@ -43,11 +43,11 @@ All icons are original drawings in the Windows 10 style. No Microsoft assets are
 ## Install
 
 1. Download `Win10StyleFileManager-*.zip` from [Releases](../../releases/latest) and unzip it.
-2. Move **Win10 风格文件管理器.app** to your Applications folder. (In English, Finder shows it as “Win10 Style File Manager”.)
+2. Move **WinFinder.app** to your Applications folder. (In English, Finder shows it as “WinFinder”.)
 3. The app is not notarized by Apple, so the first launch is blocked. Open it once, then go to **System Settings › Privacy & Security** and click **Open Anyway**.
    Or run this in Terminal:
    ```bash
-   xattr -dr com.apple.quarantine "/Applications/Win10 风格文件管理器.app"
+   xattr -dr com.apple.quarantine "/Applications/WinFinder.app"
    ```
 
 Requires macOS 13 or later. Runs natively on Apple silicon and Intel Macs.
@@ -61,7 +61,7 @@ To show the Recycle Bin, allow the app in **System Settings › Privacy & Securi
 Needs the Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-./build.sh            # builds build/Win10 风格文件管理器.app (universal)
+./build.sh            # builds build/WinFinder.app (universal)
 ./build.sh install    # also copies it to /Applications
 ```
 
@@ -148,11 +148,11 @@ Needs the Xcode Command Line Tools (`xcode-select --install`).
 ### 安装
 
 1. 从 [Releases](../../releases/latest) 下载 `Win10StyleFileManager-*.zip` 并解压。
-2. 把 **Win10 风格文件管理器.app** 拖进“应用程序”文件夹。
+2. 把 **WinFinder.app** 拖进“应用程序”文件夹。
 3. 这个 App 没有经过苹果公证，第一次打开会被拦下：先打开一次，再到 **系统设置 › 隐私与安全性** 里点 **仍要打开**。
    也可以在终端里运行：
    ```bash
-   xattr -dr com.apple.quarantine "/Applications/Win10 风格文件管理器.app"
+   xattr -dr com.apple.quarantine "/Applications/WinFinder.app"
    ```
 
 需要 macOS 13 或更新版本，Apple 芯片和 Intel 芯片的 Mac 都能原生运行。
@@ -166,7 +166,7 @@ Needs the Xcode Command Line Tools (`xcode-select --install`).
 需要 Xcode Command Line Tools（`xcode-select --install`）。
 
 ```bash
-./build.sh            # 生成 build/Win10 风格文件管理器.app（Universal）
+./build.sh            # 生成 build/WinFinder.app（Universal）
 ./build.sh install    # 同时复制到 /Applications
 ```
 
